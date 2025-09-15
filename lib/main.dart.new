@@ -1,0 +1,1157 @@
+import 'dart:io';
+import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter_map_marker_popup/flutter_map_marker_popup.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'package:video_player/video_player.dart';
+import 'package:chewie/chewie.dart';
+
+void main() => runApp(const MyApp());
+
+class MyApp extends StatelessWidget {
+  const MyApp({super.key});
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'FlutterMap Popup Demo',
+      debugShowCheckedModeBanner: false,
+      home: const MapScreen(),
+    );
+  }
+}
+
+// Media file enum to distinguish between image and video
+enum MediaType {
+  image,
+  video
+}
+
+// Media file class to represent both images and videos
+class MediaFile {
+  final File file;
+  final MediaType type;
+  final DateTime timestamp;
+  VideoPlayerController? videoController;
+  ChewieController? chewieController;
+  bool isInitialized = false;
+
+  MediaFile({
+    required this.file,
+    required this.type,
+    DateTime? timestamp,
+  }) : timestamp = timestamp ?? DateTime.now();
+  
+  // Initialize video controller if this is a video
+  Future<void> initializeVideo() async {
+    if (type == MediaType.video && !isInitialized) {
+      videoController = VideoPlayerController.file(file);
+      await videoController!.initialize();
+      chewieController = ChewieController(
+        videoPlayerController: videoController!,
+        autoPlay: false,
+        looping: false,
+        aspectRatio: videoController!.value.aspectRatio,
+        errorBuilder: (context, errorMessage) {
+          return Center(
+            child: Text(
+              errorMessage,
+              style: const TextStyle(color: Colors.white),
+            ),
+          );
+        },
+      );
+      isInitialized = true;
+    }
+  }
+  
+  // Dispose controllers when no longer needed
+  void dispose() {
+    if (type == MediaType.video && isInitialized) {
+      videoController?.dispose();
+      chewieController?.dispose();
+    }
+  }
+}
+
+// Custom marker class to store media files with the marker
+class CustomMarker {
+  final LatLng position;
+  final List<MediaFile> mediaFiles;
+  Marker? marker;
+
+  CustomMarker({
+    required this.position,
+    this.mediaFiles = const [],
+    this.marker,
+  });
+}
+
+// Helper widget for filtering media types
+class _MediaFilterChip extends StatelessWidget {
+  final String label;
+  final int count;
+  final bool isSelected;
+  final VoidCallback onTap;
+
+  const _MediaFilterChip({
+    Key? key,
+    required this.label,
+    required this.count,
+    required this.isSelected,
+    required this.onTap,
+  }) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: isSelected ? Colors.blue : Colors.grey[800],
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Row(
+          children: [
+            Text(
+              label,
+              style: const TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(width: 4),
+            Container(
+              padding: const EdgeInsets.all(4),
+              decoration: BoxDecoration(
+                color: Colors.white.withOpacity(0.3),
+                shape: BoxShape.circle,
+              ),
+              child: Text(
+                '$count',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// Full-screen video player widget
+class FullScreenVideoPlayer extends StatefulWidget {
+  final MediaFile videoFile;
+
+  const FullScreenVideoPlayer({
+    Key? key,
+    required this.videoFile,
+  }) : super(key: key);
+
+  @override
+  State<FullScreenVideoPlayer> createState() => _FullScreenVideoPlayerState();
+}
+
+class _FullScreenVideoPlayerState extends State<FullScreenVideoPlayer> {
+  @override
+  void initState() {
+    super.initState();
+    // Make sure video is initialized
+    if (!widget.videoFile.isInitialized) {
+      widget.videoFile.initializeVideo().then((_) {
+        if (mounted) setState(() {});
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
+        title: const Text('Video Player'),
+      ),
+      body: Center(
+        child: widget.videoFile.isInitialized && widget.videoFile.chewieController != null
+            ? Chewie(controller: widget.videoFile.chewieController!)
+            : const CircularProgressIndicator(),
+      ),
+    );
+  }
+}
+
+// Full-screen image viewer widget
+class FullScreenImageViewer extends StatefulWidget {
+  final List<File> images;
+  final int initialIndex;
+
+  const FullScreenImageViewer({
+    Key? key,
+    required this.images,
+    required this.initialIndex,
+  }) : super(key: key);
+
+  @override
+  State<FullScreenImageViewer> createState() => _FullScreenImageViewerState();
+}
+
+class _FullScreenImageViewerState extends State<FullScreenImageViewer> {
+  late PageController _pageController;
+  late int _currentIndex;
+
+  @override
+  void initState() {
+    super.initState();
+    _currentIndex = widget.initialIndex;
+    _pageController = PageController(initialPage: widget.initialIndex);
+  }
+
+  @override
+  void dispose() {
+    _pageController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
+        title: Text('Image ${_currentIndex + 1} of ${widget.images.length}'),
+      ),
+      body: PageView.builder(
+        controller: _pageController,
+        itemCount: widget.images.length,
+        onPageChanged: (index) {
+          setState(() {
+            _currentIndex = index;
+          });
+        },
+        itemBuilder: (context, index) {
+          return Center(
+            child: InteractiveViewer(
+              panEnabled: true,
+              minScale: 0.5,
+              maxScale: 4,
+              child: Image.file(
+                widget.images[index],
+                fit: BoxFit.contain,
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class MapScreen extends StatefulWidget {
+  const MapScreen({super.key});
+  @override
+  State<MapScreen> createState() => _MapScreenState();
+}
+
+class _MapScreenState extends State<MapScreen> {
+  final PopupController _popupController = PopupController();
+  final List<CustomMarker> _customMarkers = []; // Store markers with their media
+  final List<Marker> _markers = [];
+  final List<MediaFile> _pickedMedia = []; // Store temporary picked media files
+  final LatLng _center = const LatLng(22.3039, 70.8022); // Rajkot, Gujarat
+  bool _isPickingMedia = false; // Track when media picker is active
+  CustomMarker? _activeMarker; // Currently selected marker for adding media
+  
+  @override
+  void initState() {
+    super.initState();
+    // Request permissions when the app starts
+    _checkPermissions();
+  }
+  
+  @override
+  void dispose() {
+    // Clean up PopupController
+    _popupController.dispose();
+    
+    // Clean up video controllers when app is closed
+    for (var marker in _customMarkers) {
+      for (var media in marker.mediaFiles) {
+        media.dispose();
+      }
+    }
+    
+    for (var media in _pickedMedia) {
+      media.dispose();
+    }
+    
+    super.dispose();
+  }
+  
+  // Check and request permissions early
+  Future<void> _checkPermissions() async {
+    await Permission.photos.status;
+    await Permission.videos.status;
+    await Permission.storage.status;
+  }
+  
+  // Show dialog to add media to a marker
+  void _showAddMediaDialog(BuildContext context) {
+    showDialog(
+      context: context,
+      builder: (BuildContext context) {
+        return AlertDialog(
+          title: const Text('Add Media to Marker'),
+          content: const Text('Would you like to add images or videos to this marker?'),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () {
+                Navigator.of(context).pop();
+              },
+              child: const Text('Not Now'),
+            ),
+            TextButton(
+              onPressed: () {
+                Navigator.of(context).pop();
+                _showMediaPickerOptions();
+              },
+              child: const Text('Add Media'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  // Request storage permission for media (images and videos)
+  Future<bool> _requestMediaPermissions() async {
+    // For Android 13+ (API level 33+), we need specific permissions
+    Map<Permission, PermissionStatus> statuses = await [
+      Permission.photos,
+      Permission.videos,
+      Permission.storage,
+    ].request();
+    
+    bool hasPhotoPermission = statuses[Permission.photos]?.isGranted ?? false;
+    bool hasVideoPermission = statuses[Permission.videos]?.isGranted ?? false;
+    bool hasStoragePermission = statuses[Permission.storage]?.isGranted ?? false;
+    
+    // For Android 13+, we need both photo and video permissions
+    if (hasPhotoPermission && hasVideoPermission) {
+      return true;
+    }
+    
+    // For older Android versions, storage permission is sufficient
+    if (hasStoragePermission) {
+      return true;
+    }
+    
+    // Show dialog if any permission is permanently denied
+    if (await Permission.photos.isPermanentlyDenied || 
+        await Permission.videos.isPermanentlyDenied ||
+        await Permission.storage.isPermanentlyDenied) {
+      // Show dialog to open app settings
+      await showDialog(
+        context: context,
+        builder: (BuildContext context) => AlertDialog(
+          title: const Text('Media Permissions Required'),
+          content: const Text('This app needs access to your photos and videos. Please grant all permissions in app settings.'),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () {
+                Navigator.of(context).pop();
+                openAppSettings();
+              },
+              child: const Text('Open Settings'),
+            ),
+          ],
+        ),
+      );
+    }
+    
+    return false;
+  }
+  
+  // Show dialog to choose between image or video
+  Future<void> _showMediaPickerOptions() async {
+    await showDialog(
+      context: context,
+      builder: (BuildContext context) {
+        return SimpleDialog(
+          title: const Text('Add Media'),
+          children: <Widget>[
+            SimpleDialogOption(
+              onPressed: () {
+                Navigator.pop(context);
+                _pickMedia(isVideo: false);
+              },
+              child: const Row(
+                children: [
+                  Icon(Icons.photo_library),
+                  SizedBox(width: 10),
+                  Text('Pick Images'),
+                ],
+              ),
+            ),
+            SimpleDialogOption(
+              onPressed: () {
+                Navigator.pop(context);
+                _pickMedia(isVideo: true);
+              },
+              child: const Row(
+                children: [
+                  Icon(Icons.videocam),
+                  SizedBox(width: 10),
+                  Text('Pick Videos'),
+                ],
+              ),
+            ),
+            SimpleDialogOption(
+              onPressed: () {
+                Navigator.pop(context);
+                _pickMediaFromCamera();
+              },
+              child: const Row(
+                children: [
+                  Icon(Icons.camera_alt),
+                  SizedBox(width: 10),
+                  Text('Take Photo/Video'),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  // Function to pick media directly from camera
+  Future<void> _pickMediaFromCamera() async {
+    await showDialog(
+      context: context,
+      builder: (BuildContext context) {
+        return SimpleDialog(
+          title: const Text('Capture'),
+          children: <Widget>[
+            SimpleDialogOption(
+              onPressed: () {
+                Navigator.pop(context);
+                _captureMedia(isVideo: false);
+              },
+              child: const Row(
+                children: [
+                  Icon(Icons.camera_alt),
+                  SizedBox(width: 10),
+                  Text('Take Photo'),
+                ],
+              ),
+            ),
+            SimpleDialogOption(
+              onPressed: () {
+                Navigator.pop(context);
+                _captureMedia(isVideo: true);
+              },
+              child: const Row(
+                children: [
+                  Icon(Icons.videocam),
+                  SizedBox(width: 10),
+                  Text('Record Video'),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+  
+  // Function to capture media from camera
+  Future<void> _captureMedia({required bool isVideo}) async {
+    if (_isPickingMedia) {
+      print("Media picker already active");
+      return;
+    }
+    
+    setState(() {
+      _isPickingMedia = true;
+    });
+    
+    try {
+      // Request permission for camera
+      if (!(await Permission.camera.request().isGranted)) {
+        print("Camera permission denied");
+        setState(() {
+          _isPickingMedia = false;
+        });
+        return;
+      }
+      
+      final ImagePicker picker = ImagePicker();
+      final XFile? mediaFile = isVideo
+          ? await picker.pickVideo(source: ImageSource.camera)
+          : await picker.pickImage(source: ImageSource.camera);
+      
+      if (mediaFile != null) {
+        final file = File(mediaFile.path);
+        final mediaType = isVideo ? MediaType.video : MediaType.image;
+        final newMediaFile = MediaFile(file: file, type: mediaType);
+        
+        if (isVideo) {
+          await newMediaFile.initializeVideo();
+        }
+        
+        setState(() {
+          if (_activeMarker != null) {
+            _activeMarker!.mediaFiles.add(newMediaFile);
+          }
+          _pickedMedia.add(newMediaFile);
+          _isPickingMedia = false;
+        });
+        
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text("${isVideo ? 'Video' : 'Photo'} captured successfully"),
+              action: _activeMarker != null ? SnackBarAction(
+                label: 'View',
+                onPressed: () {
+                  _showMarkerMedia(_activeMarker!);
+                },
+              ) : null,
+            )
+          );
+        }
+      } else {
+        setState(() {
+          _isPickingMedia = false;
+        });
+      }
+    } catch (e) {
+      print("Error capturing media: $e");
+      setState(() {
+        _isPickingMedia = false;
+      });
+      
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text("Error capturing media: $e"))
+        );
+      }
+    }
+  }
+
+  // Consolidated media picker function for images or videos
+  Future<void> _pickMedia({required bool isVideo}) async {
+    print(isVideo ? "_pickVideo called" : "_pickImage called");
+    
+    // Prevent multiple simultaneous media picker requests
+    if (_isPickingMedia) {
+      print("Media picker already active, ignoring request");
+      return;
+    }
+    
+    setState(() {
+      _isPickingMedia = true;
+    });
+    
+    try {
+      // Request permission before accessing gallery
+      print("Requesting media permissions");
+      bool hasPermission = await _requestMediaPermissions();
+      if (!hasPermission) {
+        print("Media permissions denied");
+        setState(() {
+          _isPickingMedia = false;
+        });
+        return;
+      }
+      print("Media permissions granted");
+      
+      final ImagePicker picker = ImagePicker();
+      
+      if (isVideo) {
+        // Pick a single video
+        print("Launching video picker");
+        final XFile? videoFile = await picker.pickVideo(source: ImageSource.gallery);
+        
+        if (videoFile != null) {
+          print("Video selected: ${videoFile.path}");
+          final file = File(videoFile.path);
+          final videoMedia = MediaFile(file: file, type: MediaType.video);
+          
+          // Initialize video controller
+          await videoMedia.initializeVideo();
+          
+          setState(() {
+            if (_activeMarker != null) {
+              // Add video to the active marker
+              _activeMarker!.mediaFiles.add(videoMedia);
+            }
+            // Add to general media list for display
+            _pickedMedia.add(videoMedia);
+            _isPickingMedia = false;
+          });
+          
+          // Show a snackbar to confirm the video was added
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text("Video added ${_activeMarker != null ? 'to marker' : 'successfully'}"),
+                action: _activeMarker != null ? SnackBarAction(
+                  label: 'View',
+                  onPressed: () {
+                    // Show marker media in a grid
+                    _showMarkerMedia(_activeMarker!);
+                  },
+                ) : null,
+              )
+            );
+          }
+        } else {
+          print("No video selected");
+          setState(() {
+            _isPickingMedia = false;
+          });
+        }
+      } else {
+        // Pick multiple images
+        print("Launching multi-image picker");
+        final List<XFile> pickedFiles = await picker.pickMultiImage();
+        
+        if (pickedFiles.isNotEmpty) {
+          print("${pickedFiles.length} images selected");
+          List<MediaFile> newMediaFiles = pickedFiles
+              .map((file) => MediaFile(
+                    file: File(file.path),
+                    type: MediaType.image,
+                  ))
+              .toList();
+          
+          setState(() {
+            if (_activeMarker != null) {
+              // Add images to the active marker
+              _activeMarker!.mediaFiles.addAll(newMediaFiles);
+            }
+            // Add to general media list for display
+            _pickedMedia.addAll(newMediaFiles);
+            _isPickingMedia = false;
+          });
+          
+          // Show a snackbar to confirm the images were added
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text("${pickedFiles.length} images added ${_activeMarker != null ? 'to marker' : 'successfully'}"),
+                action: _activeMarker != null ? SnackBarAction(
+                  label: 'View',
+                  onPressed: () {
+                    // Show marker media in a grid
+                    _showMarkerMedia(_activeMarker!);
+                  },
+                ) : null,
+              )
+            );
+          }
+        } else {
+          print("No images selected");
+          setState(() {
+            _isPickingMedia = false;
+          });
+        }
+      }
+    } catch (e) {
+      print("Error picking media: $e");
+      setState(() {
+        _isPickingMedia = false;
+      });
+      // Show error snackbar
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text("Error picking media: $e"))
+        );
+      }
+    }
+  }
+  
+  // Show marker media (images and videos) in bottom sheet
+  void _showMarkerMedia(CustomMarker marker) {
+    if (marker.mediaFiles.isEmpty) return;
+    
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (context) {
+        return DraggableScrollableSheet(
+          initialChildSize: 0.6,
+          minChildSize: 0.3,
+          maxChildSize: 1.0,
+          builder: (context, scrollController) {
+            return Container(
+              decoration: const BoxDecoration(
+                color: Colors.black,
+                borderRadius: BorderRadius.only(
+                  topLeft: Radius.circular(20),
+                  topRight: Radius.circular(20),
+                ),
+              ),
+              child: Column(
+                children: [
+                  // Black handle
+                  Container(
+                    margin: const EdgeInsets.symmetric(vertical: 10),
+                    width: 40,
+                    height: 5,
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                  // Header with location info
+                  Padding(
+                    padding: const EdgeInsets.all(16.0),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'Location: (${marker.position.latitude.toStringAsFixed(4)}, ${marker.position.longitude.toStringAsFixed(4)})',
+                          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.add_circle_outline, color: Colors.white),
+                          onPressed: () {
+                            Navigator.pop(context);
+                            _showMediaPickerOptions();
+                          },
+                          tooltip: 'Add more media',
+                        ),
+                      ],
+                    ),
+                  ),
+                  // Media type filter tabs
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16.0),
+                    child: Row(
+                      children: [
+                        _MediaFilterChip(
+                          label: 'All',
+                          count: marker.mediaFiles.length,
+                          isSelected: true,
+                          onTap: () {},
+                        ),
+                        const SizedBox(width: 8),
+                        _MediaFilterChip(
+                          label: 'Images',
+                          count: marker.mediaFiles.where((m) => m.type == MediaType.image).length,
+                          isSelected: false,
+                          onTap: () {},
+                        ),
+                        const SizedBox(width: 8),
+                        _MediaFilterChip(
+                          label: 'Videos',
+                          count: marker.mediaFiles.where((m) => m.type == MediaType.video).length,
+                          isSelected: false,
+                          onTap: () {},
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  // Media grid
+                  Expanded(
+                    child: GridView.builder(
+                      controller: scrollController,
+                      padding: const EdgeInsets.all(8.0),
+                      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: 3,
+                        crossAxisSpacing: 8,
+                        mainAxisSpacing: 8,
+                      ),
+                      itemCount: marker.mediaFiles.length,
+                      itemBuilder: (context, index) {
+                        final media = marker.mediaFiles[index];
+                        return GestureDetector(
+                          onTap: () {
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (context) => 
+                                  media.type == MediaType.image
+                                    ? FullScreenImageViewer(
+                                        images: marker.mediaFiles
+                                            .where((m) => m.type == MediaType.image)
+                                            .map((m) => m.file)
+                                            .toList(),
+                                        initialIndex: marker.mediaFiles
+                                            .where((m) => m.type == MediaType.image)
+                                            .toList()
+                                            .indexOf(media),
+                                      )
+                                    : FullScreenVideoPlayer(
+                                        videoFile: media,
+                                      ),
+                              ),
+                            );
+                          },
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              // Media thumbnail
+                              Container(
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(8),
+                                  image: DecorationImage(
+                                    image: FileImage(media.file),
+                                    fit: BoxFit.cover,
+                                  ),
+                                ),
+                              ),
+                              // Video indicator
+                              if (media.type == MediaType.video)
+                                const Center(
+                                  child: Icon(
+                                    Icons.play_circle_fill,
+                                    color: Colors.white,
+                                    size: 32,
+                                  ),
+                                ),
+                              // Delete button
+                              Positioned(
+                                top: 0,
+                                right: 0,
+                                child: GestureDetector(
+                                  onTap: () {
+                                    setState(() {
+                                      marker.mediaFiles.removeAt(index);
+                                      _pickedMedia.remove(media);
+                                    });
+                                    media.dispose();
+                                  },
+                                  child: Container(
+                                    padding: const EdgeInsets.all(4),
+                                    decoration: const BoxDecoration(
+                                      color: Colors.black54,
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: const Icon(
+                                      Icons.close,
+                                      color: Colors.white,
+                                      size: 16,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Tap to add marker with popup'),
+        actions: [
+          // Media counter badge
+          if (_pickedMedia.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(right: 16.0),
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  const Icon(Icons.photo_library),
+                  Positioned(
+                    right: -2,
+                    top: -2,
+                    child: Container(
+                      padding: const EdgeInsets.all(2),
+                      decoration: BoxDecoration(
+                        color: Colors.red,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      constraints: const BoxConstraints(
+                        minWidth: 18,
+                        minHeight: 18,
+                      ),
+                      child: Text(
+                        '${_pickedMedia.length}',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                        ),
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: () {
+          if (_activeMarker != null) {
+            _showMediaPickerOptions();
+          } else {
+            // No active marker, show all media or pick new ones
+            if (_pickedMedia.isNotEmpty) {
+              // Show all media - separate by type
+              List<File> imageFiles = _pickedMedia
+                  .where((m) => m.type == MediaType.image)
+                  .map((m) => m.file)
+                  .toList();
+              
+              if (imageFiles.isNotEmpty) {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => FullScreenImageViewer(
+                      images: imageFiles,
+                      initialIndex: 0,
+                    ),
+                  ),
+                );
+              } else {
+                // If only videos, show the first video
+                if (_pickedMedia.isNotEmpty) {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => FullScreenVideoPlayer(
+                        videoFile: _pickedMedia.firstWhere(
+                          (m) => m.type == MediaType.video, 
+                          orElse: () => _pickedMedia.first
+                        ),
+                      ),
+                    ),
+                  );
+                }
+              }
+            } else {
+              _showMediaPickerOptions();
+            }
+          }
+        },
+        icon: _isPickingMedia
+            ? const SizedBox(
+                width: 24,
+                height: 24,
+                child: CircularProgressIndicator(
+                  color: Colors.white,
+                  strokeWidth: 2,
+                ),
+              )
+            : Icon(_activeMarker != null ? Icons.add_photo_alternate : Icons.photo_library),
+        label: Text(_isPickingMedia 
+          ? "Selecting..." 
+          : (_activeMarker != null 
+              ? "Add to Marker" 
+              : (_pickedMedia.isNotEmpty ? "View All" : "Select Media"))),
+        tooltip: "Select multiple images or videos",
+      ),
+      body: Stack(
+        children: [
+          FlutterMap(
+            options: MapOptions(
+              initialCenter: _center,
+              initialZoom: 12,
+              onLongPress: (tapPosition, point) {
+                // Create a new custom marker
+                final customMarker = CustomMarker(
+                  position: point,
+                  mediaFiles: [],
+                );
+                
+                // Create the actual marker widget
+                final marker = Marker(
+                  point: point,
+                  width: 40,
+                  height: 40,
+                  child: const Icon(
+                    Icons.location_on,
+                    color: Colors.red,
+                    size: 36,
+                  ),
+                );
+                
+                // Associate the marker with the custom marker
+                customMarker.marker = marker;
+
+                setState(() {
+                  _customMarkers.add(customMarker);
+                  _markers.add(marker);
+                  _activeMarker = customMarker; // Set as active marker
+                });
+
+                // Show popup and prompt for images
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  _popupController.togglePopup(marker);
+                  // Show dialog to add images
+                  _showMediaPickerOptions();
+                });
+              },
+            ),
+            children: [
+              TileLayer(
+                urlTemplate:
+                "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
+                subdomains: const ['a', 'b', 'c', 'd'],
+                userAgentPackageName: 'com.example.google_map',
+                // Add attribution if required
+                additionalOptions: const {
+                  'attribution':
+                  '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>',
+                },
+              ),
+              PopupMarkerLayer(
+                options: PopupMarkerLayerOptions(
+                  markers: _markers,
+                  popupController: _popupController,
+                  markerTapBehavior: MarkerTapBehavior.togglePopup(),
+                  popupDisplayOptions: PopupDisplayOptions(
+                    builder: (BuildContext context, Marker marker) {
+                      // Find the associated custom marker
+                      final customMarker = _customMarkers.firstWhere(
+                        (m) => m.marker == marker,
+                        orElse: () => CustomMarker(position: marker.point, mediaFiles: []),
+                      );
+                      
+                      // Update active marker for adding images
+                      _activeMarker = customMarker;
+                      
+                      return GestureDetector(
+                        onTap: () {
+                          // If marker has media, show it
+                          if (customMarker.mediaFiles.isNotEmpty) {
+                            _showMarkerMedia(customMarker);
+                          } else {
+                            // Otherwise offer to add media
+                            showDialog(
+                              context: context,
+                              builder: (BuildContext context) {
+                                return AlertDialog(
+                                  title: const Text('No Media'),
+                                  content: const Text('This marker has no images or videos. Would you like to add some?'),
+                                  actions: [
+                                    TextButton(
+                                      onPressed: () {
+                                        Navigator.of(context).pop();
+                                      },
+                                      child: const Text('Cancel'),
+                                    ),
+                                    TextButton(
+                                      onPressed: () {
+                                        Navigator.of(context).pop();
+                                        _showMediaPickerOptions();
+                                      },
+                                      child: const Text('Add Media'),
+                                    ),
+                                  ],
+                                );
+                              },
+                            );
+                          }
+                        },
+                        child: Container(
+                          width: 180,
+                          height: 60,
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(8),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withOpacity(0.2),
+                                blurRadius: 5,
+                                offset: const Offset(0, 2),
+                              ),
+                            ],
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(
+                                customMarker.mediaFiles.isEmpty ? Icons.add_photo_alternate : Icons.photo_library, 
+                                color: customMarker.mediaFiles.isEmpty ? Colors.grey : Colors.blue
+                              ),
+                              const SizedBox(width: 8),
+                              Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    customMarker.mediaFiles.isEmpty ? "Add Media" : "View Media",
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 14,
+                                    ),
+                                  ),
+                                  Text(
+                                    customMarker.mediaFiles.isEmpty 
+                                      ? "No media yet" 
+                                      : "${customMarker.mediaFiles.length} items available",
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      color: Colors.grey,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ],
+          ),
+          // ElevatedButton positioned on top of the map
+          Positioned(
+            bottom: 20,
+            left: 20,
+            child: ElevatedButton.icon(
+              onPressed: _showMediaPickerOptions,
+              icon: _isPickingMedia
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                      color: Colors.white,
+                      strokeWidth: 2,
+                    ),
+                  )
+                : const Icon(Icons.add_circle),
+              label: Text(_isPickingMedia ? "Selecting..." : "Add Media"),
+              style: ElevatedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
